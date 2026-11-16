@@ -25,6 +25,7 @@
   * [[Older versions]]
   * [[Known Issues]]
   * [[License|License]]
+  * [[Project wikis]]
 - [[How To Model|How-To-Model]]
   * [[Configuration Basics]]
   * [[Naming Conventions]]
