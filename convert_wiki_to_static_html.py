@@ -49,6 +49,20 @@ SITES = {
     },
 }
 
+# llms.txt groups the pages of these sites by their page tree, in sections named
+# "<site title>: <name>": first the top-level pages without children and Home, then one section
+# per top-level entry with children, then one per child of the category_parent entry (the
+# categories of operators), and last every page that is in none of them. Every other site is
+# one section in llms.txt.
+LLMS_GROUPING = {
+    "geodms": {
+        "intro": "Introduction",
+        "category_parent": "operator",  # the key of the tree entry whose children are the categories
+        "category_prefix": "Operators",  # "GeoDMS: Operators: Aggregation functions"
+        "rest": "Glossary and other pages",
+    },
+}
+
 OUT_ROOT = "_out"
 TEMPLATE_DIR = "template"
 NAV_DIR = "nav"  # optional per-site page tree, overriding the wiki's own _Sidebar.md
@@ -221,15 +235,86 @@ def rewrite_relative_page_links(text:str, wiki_file_dict:dict, link_prefix:str, 
             lines[i] = RELATIVE_PAGE_LINK_RE.sub(replace, line)
     return "\n".join(lines)
 
-INLINE_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+# The link target may hold parentheses one level deep, as in wikipedia's Sampling_(statistics)
+INLINE_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)")
 WIKI_MD_LINK_RE = re.compile(r"\[\[(?:([^\]|]*)\|)?([^\]]*)\]\]")
 HTML_TAG_RE = re.compile(r"<[^>]+>")
+CODE_SPAN_RE = re.compile(r"(`+)(.+?)\1")
+ESCAPED_CHAR_RE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|<>~])")
+KEPT_RE = re.compile("\x01(\\d+)\x02")
+EMPHASIS_STAR_RE = re.compile(r"\*(?=[^\s*])(.+?)(?<=[^\s*])\*")
+EMPHASIS_UNDERSCORE_RE = re.compile(r"(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)")
+NUMBERED_ITEM_RE = re.compile(r"^\d+[.)]\s")
+LIST_ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+(.*)$")
+CALL_RE = re.compile(r"^[\w.]+\s*\(.*\)$")
+CODE_COMMENT_RE = re.compile(r"(?:^|\s)//.*$")
+# a full stop ends a sentence when a space or the end follows; two or three dots do not. A
+# question or exclamation mark ends one only before a capital or at the end, since in the
+# syntax of iif, "condition ? then : else", the question mark is an operator.
+SENTENCE_END_RE = re.compile(r"(?<!\.)\.(?!\.)(?=\s|$)|[?!](?=\s+[A-Z]|\s*$)")
+# a superscript after a value is a power, e<sup>x</sup>; one in front of a word, as in
+# <sup>e</sup>log, is not
+SUPERSCRIPT_RE = re.compile(r"(?<=\S)<sup>(.*?)</sup>", re.IGNORECASE)
+FIRST_HEADING_RE = re.compile(r"^#{1,6}\s", re.MULTILINE)
+ABBREVIATION_RE = re.compile(r"\b(?:e\.g|i\.e|etc|cf|vs|resp|incl|approx|viz)$", re.IGNORECASE)
+BREADCRUMB_LINK_RE = re.compile(r"\[\[[^\]]*\]\]|\[[^\]]*\]\([^)]*\)")
+BREADCRUMB_TARGET_RE = re.compile(r"\[\[([^\]]*)\]\]|\[[^\]]*\]\(([^)\s]*)\)")
 
-def extract_description(md_text:str, max_length:int=160) -> str:
-    # first real paragraph of the page, markdown stripped: becomes the meta
-    # description (the snippet text search engines show). A leading breadcrumb
-    # line ("Network functions > Impedance functions > ...") is skipped in
-    # favour of the paragraph after it.
+# What search engines and language models are told about a page. The meta description is the
+# snippet that a search engine shows under the title, so it is kept to the length they show.
+# llms.txt (https://llmstxt.org/) is read by language models and the agents built on them, for
+# which the syntax of an operator matters more than a short line.
+DESCRIPTION_MAX_LENGTH = 160
+LLMS_MAX_SYNTAX_FORMS = 6  # syntax forms in the llms.txt entry of an operator; the page has the rest
+
+def strip_markdown(text:str) -> str:
+    # the text a reader sees: link labels instead of links, no emphasis and no tags. Code
+    # spans and escaped characters are kept as they are written, and so is an asterisk that is
+    # not emphasis, since in "a * b" or "a \* b" it is the multiplication.
+    kept = []
+    def keep(value):
+        kept.append(value)
+        return f"\x01{len(kept) - 1}\x02"
+    text = CODE_SPAN_RE.sub(lambda m: keep(m.group(2)), text)
+    text = ESCAPED_CHAR_RE.sub(lambda m: keep(m.group(1)), text)
+    text = INLINE_MD_LINK_RE.sub(lambda m: m.group(1), text)
+    text = WIKI_MD_LINK_RE.sub(lambda m: m.group(1) or m.group(2), text)
+    text = SUPERSCRIPT_RE.sub(lambda m: "^" + m.group(1), text)
+    text = HTML_TAG_RE.sub("", text)
+    text = text.replace("**", "")
+    text = EMPHASIS_STAR_RE.sub(lambda m: m.group(1), text)
+    text = EMPHASIS_UNDERSCORE_RE.sub(lambda m: m.group(1), text)
+    text = KEPT_RE.sub(lambda m: kept[int(m.group(1))], text)
+    return " ".join(text.split())
+
+def shorten(text:str, max_length:int) -> str:
+    if len(text) > max_length:
+        text = text[:max_length].rsplit(" ", 1)[0] + "…"
+    return text
+
+def is_breadcrumb_line(line:str) -> bool:
+    # The line above the text of an operator page that says where the page belongs, such as
+    # "*[[Relational functions]] union_data*": it starts in italics, holds a link and is not a
+    # sentence. Its length says nothing: the one of join_equal_values_uint8_16_32_64 names
+    # four operators. A dot inside a name (gdal.vect) or an ellipsis (combine_rel, ...) is no
+    # full stop. The overview pages of the geometric operators open with "Back to [[Geometric
+    # functions]]" instead, which is the same thing.
+    s = line.strip()
+    italic = s.startswith(("*", "_")) and not s.startswith(("* ", "**", "_ ", "__"))
+    if not italic and not s.lower().startswith("back to "):
+        return False
+    if not BREADCRUMB_LINK_RE.search(s):
+        return False
+    return not SENTENCE_END_RE.search(strip_markdown(s))
+
+def extract_description(md_text:str, max_length:int=DESCRIPTION_MAX_LENGTH) -> str:
+    # first real paragraph of the page, markdown stripped: becomes the meta description (the
+    # snippet text search engines show). Lists are skipped, numbered or not, and so is a
+    # leading breadcrumb, in favour of the paragraph after it: a first line of the form of
+    # is_breadcrumb_line, or any paragraph without a full stop that is shorter than 30
+    # characters or has " > " in it ("Network functions > Impedance functions > ..."). A page
+    # that has nothing else gets no description, so that a search engine shows the one of the
+    # site instead of the breadcrumb.
     paragraphs = []
     current = []
     in_code_fence = False
@@ -238,37 +323,197 @@ def extract_description(md_text:str, max_length:int=160) -> str:
         if stripped.startswith(("```", "~~~")):
             in_code_fence = not in_code_fence
         skip = (not stripped or in_code_fence
-                or stripped.startswith(("#", "|", "!", "```", "~~~", "---", "<", ">", "- ", "* ")))
+                or stripped.startswith(("#", "|", "!", "```", "~~~", "---", "<", ">", "- ", "* "))
+                or NUMBERED_ITEM_RE.match(stripped))
         if skip:
             if current:
-                paragraphs.append(" ".join(current))
+                paragraphs.append(current)
                 current = []
                 if len(paragraphs) >= 3:
                     break
             continue
         current.append(stripped)
     if current:
-        paragraphs.append(" ".join(current))
+        paragraphs.append(current)
 
-    def strip_markdown(text):
-        text = INLINE_MD_LINK_RE.sub(lambda m: m.group(1), text)
-        text = WIKI_MD_LINK_RE.sub(lambda m: m.group(1) or m.group(2), text)
-        text = HTML_TAG_RE.sub("", text)
-        text = text.replace("`", "").replace("**", "").replace("*", "")
-        return " ".join(text.split())
-
-    cleaned = [p for p in (strip_markdown(p) for p in paragraphs) if p]
     text = ""
-    for candidate in cleaned:
+    for index, lines in enumerate(paragraphs):
+        candidate = strip_markdown(" ".join(lines))
+        if not candidate:
+            continue
         is_breadcrumb = "." not in candidate and (" > " in candidate or len(candidate) < 30)
+        if index == 0 and len(lines) == 1 and is_breadcrumb_line(lines[0]):
+            is_breadcrumb = True
         if not is_breadcrumb:
             text = candidate
             break
-    if not text and cleaned:
-        text = cleaned[0]
-    if len(text) > max_length:
-        text = text[:max_length].rsplit(" ", 1)[0] + "…"
+    return shorten(text, max_length) if max_length else text
+
+def page_section(md_text:str, name:str):
+    # the text under the heading "## <name>", up to the next heading of level one or two;
+    # None when the page has no such section
+    match = re.search(rf"^##\s*{re.escape(name)}\s*$(.*?)(?=^#{{1,2}}\s|\Z)", md_text,
+                      re.MULTILINE | re.IGNORECASE | re.DOTALL)
+    return match.group(1) if match else None
+
+def join_form(kind:str, parts:list) -> str:
+    # one syntax form from the lines it was written on: a call in a code block over several
+    # lines, or a list item "discrete_alloc(" followed by an item per argument
+    if kind == "code":
+        text = re.sub(r"\(\s+", "(", " ".join(parts))
+        text = re.sub(r"\s+\)", ")", text)
+    else:
+        text = parts[0]
+        for part in parts[1:]:
+            text += part if text.endswith("(") or part.startswith(")") else ", " + part
+    # the "; " between the forms ends a statement or an item; an ellipsis stays
+    return re.sub(r"(?<!\.)\.$", "", text.rstrip(" ;,"))
+
+def syntax_forms(section:str) -> list:
+    # what a reader writes: each top-level item of the list, numbered or not, and each
+    # statement of a code block. A sentence between them explains a form and a nested item
+    # qualifies one, so neither is a form itself, except for an item that continues the
+    # argument list of an item whose parenthesis is still open. A section without a list or a
+    # code block, such as the one of round, which reads "round(*a*)", has its forms as lines
+    # of their own that are a call.
+    forms, calls = [], []
+    pending = None  # (kind, lines) of a form whose parentheses are still open
+    in_code_fence = False
+
+    def finish(force=False):
+        nonlocal pending
+        if pending:
+            text = " ".join(pending[1])
+            if force or text.count("(") <= text.count(")"):
+                form = join_form(*pending)
+                if form:
+                    forms.append(form)
+                pending = None
+
+    for line in section.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            finish(force=True)
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            code = CODE_COMMENT_RE.sub("", stripped).strip()
+            if code:
+                pending = (pending or ("code", []))
+                pending[1].append(code)
+                finish()
+            continue
+        if len(line) - len(line.lstrip()) > 1:
+            if pending and stripped:
+                item = LIST_ITEM_RE.match(stripped)
+                pending[1].append(strip_markdown(item.group(1) if item else stripped).rstrip(" ,"))
+                finish()
+            continue
+        finish(force=True)
+        item = LIST_ITEM_RE.match(stripped)
+        if item:
+            form = strip_markdown(item.group(1))
+            if form:
+                pending = ("list", [form])
+                finish()
+        elif stripped:
+            line_text = strip_markdown(stripped)
+            if CALL_RE.match(line_text):
+                calls.append(line_text)
+    finish(force=True)
+    return forms or calls
+
+def first_sentence(section:str) -> str:
+    # the sentence a section opens with, whether it opens with a paragraph or with a list
+    block = []
+    in_code_fence = False
+    for line in section.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            if block:
+                break
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            continue
+        if not stripped or stripped.startswith(("|", "!", "<", ">", "#")):
+            if block:
+                break
+            continue
+        item = LIST_ITEM_RE.match(stripped)
+        if item:
+            if block:
+                break
+            block = [item.group(1)]
+            continue
+        block.append(stripped)
+    return cut_first_sentence(strip_markdown(" ".join(block)))
+
+def cut_first_sentence(text:str) -> str:
+    for end in SENTENCE_END_RE.finditer(text):
+        if not ABBREVIATION_RE.search(text[:end.start()]):
+            return text[:end.end()]
     return text
+
+def describe_page(md_text:str):
+    # Returns the meta description of a page and its description in llms.txt. A page with a
+    # "## syntax" section documents an operator or a function. Its meta description is then
+    # the first sentence of "## definition", or of "## description" when that is missing, and
+    # its llms.txt entry starts with the syntax, which is what a language model needs to write
+    # an expression, followed by that sentence in full. A page that has a paragraph of its own
+    # above its first heading, besides the breadcrumb, opens with what its author wants said
+    # first, such as "The unprefixed name overlay_polygon is not an operator: ...". That
+    # paragraph stays its meta description, and its first sentence follows the syntax.
+    description = extract_description(md_text)
+    syntax = page_section(md_text, "syntax")
+    if syntax is None:
+        return description, description
+    intro = extract_description(FIRST_HEADING_RE.split(md_text, 1)[0], max_length=None)
+    sentence = cut_first_sentence(intro) if intro else ""
+    if not intro:
+        for name in ("definition", "description"):
+            section = page_section(md_text, name)
+            if section:
+                sentence = first_sentence(section)
+                if sentence:
+                    break
+        if sentence:
+            description = shorten(sentence, DESCRIPTION_MAX_LENGTH)
+        else:
+            sentence = description
+
+    forms = syntax_forms(syntax)
+    shown = forms[:LLMS_MAX_SYNTAX_FORMS]
+    llms_description = "; ".join(shown)
+    if len(forms) > len(shown):
+        llms_description += f"; {len(forms) - len(shown)} more forms on the page"
+    if llms_description and sentence:
+        separator = " " if llms_description.endswith(".") else ". "
+        llms_description += separator + sentence
+    elif sentence:
+        llms_description = sentence
+    return description, llms_description
+
+def breadcrumb_targets(md_text:str) -> list:
+    # the keys of the pages that the breadcrumb of a page names, in the order of the line, from
+    # "*[[Relational functions]] union_data*", from a breadcrumb written with markdown links,
+    # "*[Geometric functions](Geometric-functions) bp_union*", and from "Back to [[...]]"
+    first = next((line.strip() for line in md_text.split("\n") if line.strip()), "")
+    if not is_breadcrumb_line(first):
+        return []
+    keys = []
+    for match in BREADCRUMB_TARGET_RE.finditer(first):
+        if match.group(1) is not None:
+            _, _, key = get_filename_key_from_md_link(match.group(0))
+        else:
+            target = urllib.parse.unquote(match.group(2))
+            if ":" in target:
+                continue  # an url, not a page of this wiki
+            key = target.replace(" ", "-").lower().replace("...", "-")
+        key = key.partition("#")[0] or key
+        if key:
+            keys.append(key)
+    return keys
 
 def is_table_delimiter_row(line:str) -> bool:
     stripped = line.strip()
@@ -496,7 +741,7 @@ def clean_md_file(md_fn_raw, md_fldr_out, wiki_file_dict, wiki_image_dict, navig
                 cleaned_text = cleaned_text.replace(link, f"![{link_alias}]({baseurl}/assets/img/{mid_path}{image_name})")
             else:
                 print(f"{link} {key} {md_fn_raw} is not in dict")
-    description = extract_description(cleaned_text)
+    description, llms_description = describe_page(cleaned_text)
     header = generate_md_header(display_name, name, nav_parent_title(parent, wiki_file_dict),
                                 level, has_children, is_in_navigation, description)
     # The page title is added as the h1, except when the wiki page already opens with one:
@@ -510,7 +755,8 @@ def clean_md_file(md_fn_raw, md_fldr_out, wiki_file_dict, wiki_image_dict, navig
         f.write(cleaned_text)
 
 
-    return {"output_filename": output_filename, "key": name, "title": display_name, "description": description}
+    return {"output_filename": output_filename, "key": name, "title": display_name, "description": description,
+            "llms_description": llms_description, "breadcrumb": breadcrumb_targets(text)}
 
 def clean_html_files(html_folder:str, baseurl:str=""):
     html_files = glob.glob(f"{html_folder}/**/*.html", recursive=True)
@@ -686,7 +932,72 @@ def generate_security_txt(output_fn):
         fn.write("Preferred-Languages: nl, en\n")
         fn.write(f"Canonical: {SITE_URL}/.well-known/security.txt\n")
 
-def generate_llms_txt(pages, output_fn):
+def llms_sections(site_name:str, site_pages:list, navigation_structure:dict) -> list:
+    # The sections of a site in llms.txt, as (heading, pages). A site in LLMS_GROUPING follows
+    # its page tree, so that a reader who knows what to calculate but not which operator does
+    # it finds the operators of one kind together. An operator page is not in the tree itself;
+    # it goes with the category that its breadcrumb names, or with the page that names one, and
+    # a page whose breadcrumb leads to a page of the tree goes where that page is. Any other
+    # site is one section, in the order of the urls.
+    title = SITES[site_name]["title"]
+    grouping = LLMS_GROUPING.get(site_name)
+    if not grouping:
+        return [(title, sorted(site_pages, key=lambda p: p["url"]))]
+
+    nav = navigation_structure
+    by_key = {p["key"]: p for p in site_pages}
+    categories = [k for k, (parent, _, _) in nav.items() if parent and parent[0] == grouping["category_parent"]]
+    tops = [k for k, (parent, _, has_children) in nav.items() if not parent and has_children]
+    intro, rest = ("intro", None), ("rest", None)
+
+    def tree_group(key):
+        chain = [key]
+        while nav[chain[-1]][0] and nav[chain[-1]][0][0] in nav and nav[chain[-1]][0][0] not in chain:
+            chain.append(nav[chain[-1]][0][0])
+        for k in chain:
+            if k in categories:
+                return ("category", k)
+        return ("top", chain[-1]) if chain[-1] in tops else intro
+
+    def breadcrumb_group(key, seen):
+        targets = by_key[key]["breadcrumb"] if key in by_key else []
+        for t in targets:
+            if t in categories:
+                return ("category", t)
+        for t in targets:
+            if t in nav:
+                return tree_group(t)
+        for t in targets:
+            if t in by_key and t not in seen:
+                return breadcrumb_group(t, seen | {t})
+        return None
+
+    groups = {}
+    for page in site_pages:
+        key = page["key"]
+        if key == "home":
+            group = intro
+        elif key in nav:
+            group = tree_group(key)
+        else:
+            group = breadcrumb_group(key, {key}) or rest
+        groups.setdefault(group, []).append(page)
+
+    def heading(key):
+        return by_key[key]["title"] if key in by_key else key
+    def tree_order(page):  # Home, then the order of the tree, then the url
+        key = page["key"]
+        return (key != "home", nav[key][1] if key in nav else float("inf"), page["url"])
+
+    names = [(intro, grouping["intro"])]
+    names += [(("top", k), heading(k)) for k in sorted(tops, key=lambda k: nav[k][1])]
+    names += [(("category", k), f"{grouping['category_prefix']}: {heading(k)}")
+              for k in sorted(categories, key=lambda k: nav[k][1])]
+    names += [(rest, grouping["rest"])]
+    return [(f"{title}: {name}", sorted(groups[group], key=tree_order))
+            for group, name in names if groups.get(group)]
+
+def generate_llms_txt(pages, output_fn, dicts_by_site):
     # https://llmstxt.org/: a markdown index of the documentation, as a clean
     # entry point for llm crawlers
     with open(output_fn, "w", encoding="utf-8") as fn:
@@ -694,15 +1005,21 @@ def generate_llms_txt(pages, output_fn):
         fn.write("> GeoDMS is an open-source platform for building large, fast and transparent "
                  "spatial models. This site documents GeoDMS itself and models built with it. "
                  "The content is converted from the project github wikis; every page listed "
-                 "below is plain static html.\n")
-        for site_name, site in SITES.items():
+                 "below is plain static html.\n\n")
+        fn.write("The GeoDMS pages are grouped as in the menu of the site, with a section per "
+                 "category of operators. The entry of an operator or function starts with its "
+                 "syntax, followed by the first sentence of its definition.\n")
+        for site_name in SITES:
             site_pages = [p for p in pages if p["site"] == site_name]
             if not site_pages:
                 continue
-            fn.write(f"\n## {site['title']}\n\n")
-            for page in sorted(site_pages, key=lambda p: p["url"]):
-                description = f": {page['description']}" if page["description"] else ""
-                fn.write(f"- [{page['title']}]({page['url']}){description}\n")
+            navigation_structure = dicts_by_site[site_name][3]
+            for heading, section_pages in llms_sections(site_name, site_pages, navigation_structure):
+                fn.write(f"\n## {heading}\n\n")
+                for page in section_pages:
+                    text = page.get("llms_description", page["description"])
+                    description = f": {text}" if text else ""
+                    fn.write(f"- [{page['title']}]({page['url']}){description}\n")
 
 def ensure_wiki(site_name:str, reclone_wiki:bool=True):
     wiki_dir = f"wikis/{site_name}"
@@ -848,7 +1165,7 @@ def build_site(site_name:str, dicts_by_site:dict, run_jekyll:bool=True):
                                     level, has_children, True)
         with open(f"{TEMPLATE_DIR}/docs/{key}.md", "w", encoding="utf-8") as fn:
             fn.write(f"{header}# **{title}**\n")
-        pages.append({"key": key, "title": title, "description": "",
+        pages.append({"key": key, "title": title, "description": "", "llms_description": "", "breadcrumb": [],
                       "url": f"{SITE_URL}{baseurl}/docs/{urllib.parse.quote(key)}.html",
                       "lastmod": None, "site": site_name})
 
@@ -931,7 +1248,7 @@ if __name__=="__main__":
     if set(selected) == set(SITES) and not PREVIEW_PREFIX:  # partial builds would produce incomplete files
         os.makedirs(OUT_ROOT, exist_ok=True)
         generate_sitemap_xml(all_pages, f"{OUT_ROOT}/sitemap.xml")
-        generate_llms_txt(all_pages, f"{OUT_ROOT}/llms.txt")
+        generate_llms_txt(all_pages, f"{OUT_ROOT}/llms.txt", dicts_by_site)
         generate_security_txt(f"{OUT_ROOT}/.well-known/security.txt")
         generate_indexnow(all_pages, OUT_ROOT, args.indexnow_days, args.indexnow_all)
 

@@ -70,6 +70,22 @@ Two things that bite:
 A list item that is plain text becomes a section, with a stub page generated for it, which is
 how `Getting started`, `Reference` and `Development` exist without a wiki page behind them.
 
+## Descriptions and llms.txt
+
+Every page gets a meta description, the snippet a search engine shows, from
+`describe_page()`: the first paragraph of the page, cut at 160 characters, with a leading
+breadcrumb line and lists skipped. A page with a `## syntax` section documents an operator; when
+it has no paragraph above its first heading, its meta description is the first sentence of
+`## definition` (or `## description`). A page with nothing but a breadcrumb gets no
+description, so that the search engine shows the one of the site rather than the breadcrumb.
+
+`_out/llms.txt` (https://llmstxt.org/) lists every page with that description, except that the
+entry of an operator starts with its syntax, at most six forms, followed by the whole sentence:
+the first one of the paragraph above the first heading, or else that of the definition.
+The GeoDMS pages are grouped by `LLMS_GROUPING`: the sections of `nav/geodms.md`, a section per
+operator category holding the pages whose breadcrumb names it, and the rest. A build of all
+sites writes it, also with `--skip-jekyll`; a build of some of them and a preview do not.
+
 ## The theme
 
 just-the-docs 0.12.0, pinned in `template/Gemfile` and `template/Gemfile.lock`. The look
