@@ -629,8 +629,12 @@ def nav_parent_title(parent, wiki_file_dict):
 def generate_md_header(base_name:str, name:str, parent_title:str, level:int, has_children:bool, is_in_navigation:bool, description:str=""):
     display_name = base_name.replace("-", " ")
 
+    # The title and the parent are quoted like the description. Unquoted, YAML reads the title
+    # of the page "#" as a comment and that of "null" as no value, and a parent that ends in a
+    # colon, such as the RSopen section "Allocatieprocedure per sector:", fails the whole
+    # front matter, so that Jekyll renders the page without its layout.
     header  = "---\n"
-    header += f"title: {display_name}\n"
+    header += f"title: {json.dumps(display_name, ensure_ascii=False)}\n"
     header += f"layout: default\n"
     if description:
         header += f"description: {json.dumps(description, ensure_ascii=False)}\n"
@@ -640,7 +644,7 @@ def generate_md_header(base_name:str, name:str, parent_title:str, level:int, has
         header += "nav_fold : true\n"
 
     if parent_title:
-        header += f"parent: {parent_title}\n"
+        header += f"parent: {json.dumps(parent_title, ensure_ascii=False)}\n"
 
     # the landing page is reached from the site name above the tree, so it does not need a
     # line of its own in it as well
