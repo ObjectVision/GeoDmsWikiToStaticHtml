@@ -31,6 +31,11 @@ nav_external_links:
     opens_in_new_tab: true # set to true to open this link in a new tab
     parent: Getting started
 
+# Jekyll skips a file whose name starts with ".", "_", "#" or "~" unless it is named here.
+# The GeoDMS page "#", the shorthand for NrofRows, is docs/#.md; .htaccess is Jekyll's own
+# default, which this list replaces.
+include: [".htaccess", "#.md"]
+
 # the root site builds into _out/ where the subsites live in subdirectories;
 # keep_files stops jekyll from deleting them when it cleans its destination
 keep_files: [".git", "rsopen", "crisp", "academy"]

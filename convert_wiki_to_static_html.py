@@ -298,10 +298,11 @@ def is_breadcrumb_line(line:str) -> bool:
     # sentence. Its length says nothing: the one of join_equal_values_uint8_16_32_64 names
     # four operators. A dot inside a name (gdal.vect) or an ellipsis (combine_rel, ...) is no
     # full stop. The overview pages of the geometric operators open with "Back to [[Geometric
-    # functions]]" instead, which is the same thing.
+    # functions]]" instead, which is the same thing, and pages of the Dutch RSopen wiki with
+    # "Terug naar [[Effectmodules en indicatoren]]".
     s = line.strip()
     italic = s.startswith(("*", "_")) and not s.startswith(("* ", "**", "_ ", "__"))
-    if not italic and not s.lower().startswith("back to "):
+    if not italic and not s.lower().startswith(("back to ", "terug naar ")):
         return False
     if not BREADCRUMB_LINK_RE.search(s):
         return False
