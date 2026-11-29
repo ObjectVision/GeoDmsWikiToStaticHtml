@@ -93,6 +93,9 @@
   * [[RUN|User Guide GeoDMS RUN]]
   * [[Debugging]]
   * [[Python Bindings]]
+  * [[GeoDMS MCP server]]
+  * [[GeoDMS AI skills]]
+  * [[Restricted mode]]
   * [[Tools and Downloads]]
 - Development
   * [[Compiling the GeoDMS]]
