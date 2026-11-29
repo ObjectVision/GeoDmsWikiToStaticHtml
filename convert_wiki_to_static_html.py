@@ -842,7 +842,12 @@ def get_navigation_structure_from_sidebar(sidebar_fn:str):
                 section = SECTION_LINE_RE.match(line)
                 if not section:
                     continue
-                raw_key = section.group(1)
+                # A colon that ends the heading, as in "Allocatieprocedure per sector:" of
+                # RSopen, is punctuation and not part of its name. In the name of its stub
+                # page it made Windows, where the site is built, write an alternate data
+                # stream instead of the file, so that the page and the six pages under it
+                # were missing from the menu and llms.txt linked a page that does not exist.
+                raw_key = section.group(1).strip().rstrip(":").rstrip()
                 key = raw_key.replace(" ", "-").lower()
                 sections[key] = raw_key
             elif internal_links:
