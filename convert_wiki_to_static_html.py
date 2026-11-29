@@ -699,7 +699,7 @@ def clean_md_file(md_fn_raw, md_fldr_out, wiki_file_dict, wiki_image_dict, navig
             cleaned_text = rewrite_cross_wiki_links(cleaned_text, all_file_dicts)
 
         # the landing page is built at the site root, one level above the pages it links to
-        link_prefix = "docs/" if "home" in name else ""
+        link_prefix = "docs/" if name == "home" else ""
         cleaned_text = rewrite_relative_page_links(cleaned_text, wiki_file_dict, link_prefix, baseurl, md_fn_raw)
 
         links = find_all_internal_markdown_links(cleaned_text)
@@ -1149,7 +1149,10 @@ def build_site(site_name:str, dicts_by_site:dict, run_jekyll:bool=True):
     pages = []
     for file in wiki_md_files:
         record = clean_md_file(file, f"{TEMPLATE_DIR}/docs", wiki_file_dict, wiki_image_dict, navigation_structure, baseurl, all_file_dicts, site_title)
-        is_home = "home" in record["output_filename"]
+        # only the page Home is the landing page; a test on part of the file name also took
+        # the English home page of RSopen, EN-Home, which then replaced the Dutch one in
+        # index.md and was itself never built
+        is_home = record["key"] == "home"
         if is_home:
             shutil.move(record["output_filename"], f"{TEMPLATE_DIR}/index.md")
 
