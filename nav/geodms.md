@@ -81,6 +81,8 @@
     * [[Network|Network functions]]
     * [[Grid|Grid functions]]
     * [[String|String functions]]
+      * [[concat]]
+      * [[concat_table]]
     * [[File, Folder and Read|File, Folder and Read functions]]
     * [[Unit|Unit functions]]
     * [[Matrix|Matrix functions]]
